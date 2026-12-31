@@ -1,7 +1,7 @@
 -- core/recorder.lua
 -- Responsabilidade: gravação e playback de movimento (lógica pura, sem UI)
 -- Depende de: RunService, Players, RecConfig
--- Abordagem: MoveTo + Jump + WalkSpeed como base; animações/estado/velocity replicados
+-- Abordagem: cooperar com o jogo. MoveTo + Jump + WalkSpeed. Nunca teleporta, nunca acelera acima do WalkSpeed.
 
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
@@ -9,8 +9,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local RECORD_RATE = 1/60
 local PLAYBACK_SPEED = 0.62
-local DRIFT_THRESHOLD = 2.5
-local DRIFT_EMERGENCY = 6.0
+local DRIFT_SOFT = 5.0
 local ANIM_FADE = 0.1
 local ANIM_TIME_DRIFT = 0.1
 
@@ -89,7 +88,6 @@ function _G.Recorder.StartRecording(name)
                 local jumpInitiated = wasGrounded and not grounded
                 wasGrounded = grounded
                 local stateOk, stateVal = pcall(function() return hu:GetState().Value end)
-                local vel = h.AssemblyLinearVelocity
                 table.insert(frames, {
                     pos = { h.Position.X, h.Position.Y, h.Position.Z },
                     speed = hu.WalkSpeed,
@@ -98,7 +96,6 @@ function _G.Recorder.StartRecording(name)
                     state = stateOk and stateVal or nil,
                     grounded = grounded,
                     jump = jumpInitiated,
-                    velocity = { vel.X, vel.Y, vel.Z },
                     anims = getAnims(hu),
                 })
             end
@@ -208,27 +205,22 @@ end
 function _G.Recorder.Play(id)
     local R = _G.Recorder
     if R._playing or R._recording then
-        print("[Recorder] Play: bloqueado, playing=", R._playing, "recording=", R._recording)
+        print("[Recorder] Play: bloqueado")
         return false
     end
     local cfg = _G.RecConfig.Load()
     local data = cfg.recordings[id]
     if not data or not data.frames or #data.frames == 0 then
-        print("[Recorder] Play: dados nao encontrados para id=", id)
+        print("[Recorder] Play: dados nao encontrados")
         return false
     end
     local char, hrp, hum = getChar()
     if not hrp or not hum then
-        print("[Recorder] Play: sem personagem, hrp=", hrp, "hum=", hum)
+        print("[Recorder] Play: sem personagem")
         return false
     end
 
-    print("[Recorder] Play INICIANDO id=", id, "frames=", #data.frames, "duration=", data.duration)
-    print("[Recorder] Estado: WalkSpeed=", hum.WalkSpeed, "AutoRotate=", hum.AutoRotate,
-        "PlatformStand=", hum.PlatformStand, "Sit=", hum.Sit,
-        "Health=", hum.Health, "State=", hum:GetState().Value,
-        "Floor=", hum.FloorMaterial)
-
+    print("[Recorder] Play INICIANDO id=", id, "frames=", #data.frames)
     R._playing = true
     local frames = data.frames
     local startT = os.clock()
@@ -249,14 +241,13 @@ function _G.Recorder.Play(id)
 
         local c, h, hu = getChar()
         if not h or not hu then
-            print("[Recorder] Playback abortado: personagem sumiu")
             _G.Recorder.StopPlayback()
             return
         end
 
         local elapsed = (os.clock() - startT) * PLAYBACK_SPEED
         if elapsed >= duration then
-            print("[Recorder] Playback terminou (duracao). frames processados:", frameCount)
+            print("[Recorder] Playback terminou. frames:", frameCount)
             _G.Recorder.StopPlayback()
             return
         end
@@ -277,10 +268,6 @@ function _G.Recorder.Play(id)
         if f.jumpPower then hu.JumpPower = f.jumpPower end
         if f.hipHeight then hu.HipHeight = f.hipHeight end
 
-        if f.state and hu:GetState().Value ~= f.state then
-            pcall(function() hu:ChangeState(f.state) end)
-        end
-
         local grounded = hu.FloorMaterial ~= Enum.Material.Air
         if n.jump and not jumpFired[nextIdx] and grounded then
             hu.Jump = true
@@ -290,24 +277,23 @@ function _G.Recorder.Play(id)
         local drift = (h.Position - targetPos).Magnitude
 
         if frameCount == 1 or frameCount % 60 == 0 then
-            print(string.format("[Recorder] frame %d: pos=(%.1f,%.1f,%.1f) target=(%.1f,%.1f,%.1f) drift=%.2f grounded=%s ws=%.1f",
-                frameCount, h.Position.X, h.Position.Y, h.Position.Z,
-                targetPos.X, targetPos.Y, targetPos.Z,
-                drift, tostring(grounded), hu.WalkSpeed))
+            print(string.format("[Recorder] frame %d: drift=%.2f grounded=%s ws=%.1f",
+                frameCount, drift, tostring(grounded), hu.WalkSpeed))
         end
 
-        if drift > DRIFT_EMERGENCY then
-            h.CFrame = CFrame.new(targetPos) * (h.CFrame - h.CFrame.Position)
-            h.AssemblyLinearVelocity = Vector3.zero
-        elseif grounded then
+        if grounded then
             hu:MoveTo(targetPos)
-            if drift > DRIFT_THRESHOLD then
+            if drift > DRIFT_SOFT then
                 local dir = (targetPos - h.Position).Unit
-                local needed = dir * (drift / dt) * 0.5
+                local needed = dir * (hu.WalkSpeed * 0.5)
                 h.AssemblyLinearVelocity = Vector3.new(needed.X, h.AssemblyLinearVelocity.Y, needed.Z)
             end
         else
-            local vel = (targetPos - h.Position) / dt
+            local vel = (targetPos - h.Position) / math.max(dt, 0.016)
+            local maxVel = hu.WalkSpeed * 1.2
+            if vel.Magnitude > maxVel then
+                vel = vel.Unit * maxVel
+            end
             h.AssemblyLinearVelocity = Vector3.new(vel.X, h.AssemblyLinearVelocity.Y, vel.Z)
         end
 
