@@ -1,11 +1,12 @@
 -- core/recorder.lua
 -- Responsabilidade: gravação e playback de movimento (lógica pura, sem UI)
--- Depende de: RunService, Players, RecConfig
+-- Depende de: RunService, Players, UserInputService, RecConfig
 -- Abordagem: cooperar com o jogo. MoveTo + Jump + WalkSpeed. Nunca teleporta, nunca acelera acima do WalkSpeed.
--- smoothedTarget: suaviza a direção do MoveTo pra evitar rotação forte do humanoid
+-- Pulo: detectado por JumpRequest + StateChanged + hu.Jump + grounded->airborne
 
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 
 local RECORD_RATE = 1/60
@@ -22,6 +23,9 @@ _G.Recorder = {
     _playConn = nil,
     _animCache = {},
     _activeTracks = {},
+    _jumpRequested = false,
+    _stateJumped = false,
+    _jumpHooks = {},
 }
 
 local function getChar()
@@ -57,6 +61,33 @@ local function getAnims(hum)
     return anims
 end
 
+local function setupJumpHooks(hum)
+    local R = _G.Recorder
+    R._jumpHooks = {}
+
+    local conn1 = UserInputService.JumpRequest:Connect(function()
+        R._jumpRequested = true
+    end)
+    R._jumpHooks[#R._jumpHooks + 1] = conn1
+
+    local conn2 = hum.StateChanged:Connect(function(oldState, newState)
+        if newState == Enum.HumanoidStateType.Jumping then
+            R._stateJumped = true
+        end
+    end)
+    R._jumpHooks[#R._jumpHooks + 1] = conn2
+end
+
+local function clearJumpHooks()
+    local R = _G.Recorder
+    for _, conn in ipairs(R._jumpHooks) do
+        pcall(function() conn:Disconnect() end)
+    end
+    R._jumpHooks = {}
+    R._jumpRequested = false
+    R._stateJumped = false
+end
+
 function _G.Recorder.IsRecording()
     return _G.Recorder._recording
 end
@@ -72,6 +103,10 @@ function _G.Recorder.StartRecording(name)
     if not hrp or not hum then return false end
 
     R._recording = true
+    R._jumpRequested = false
+    R._stateJumped = false
+    setupJumpHooks(hum)
+
     local frames = {}
     local lastTime = os.clock()
     local wasGrounded = hum.FloorMaterial ~= Enum.Material.Air
@@ -89,10 +124,20 @@ function _G.Recorder.StartRecording(name)
             if h and hu then
                 local grounded = hu.FloorMaterial ~= Enum.Material.Air
                 local jumpKey = hu.Jump
-                local jumpPressed = (not wasJumpKey) and jumpKey
-                local jumpInitiated = wasGrounded and (not grounded)
+                local jumpKeyPressed = (not wasJumpKey) and jumpKey
+                local jumpAirborne = wasGrounded and (not grounded)
                 wasGrounded = grounded
                 wasJumpKey = jumpKey
+
+                local jump = R._jumpRequested or R._stateJumped or jumpKeyPressed or jumpAirborne
+                R._jumpRequested = false
+                R._stateJumped = false
+
+                if jump then
+                    print("[Recorder] JUMP detectado: req=", R._jumpRequested, "state=", R._stateJumped,
+                        "key=", jumpKeyPressed, "air=", jumpAirborne)
+                end
+
                 local stateOk, stateVal = pcall(function() return hu:GetState().Value end)
                 local vel = h.AssemblyLinearVelocity
                 table.insert(frames, {
@@ -102,7 +147,7 @@ function _G.Recorder.StartRecording(name)
                     hipHeight = hu.HipHeight,
                     state = stateOk and stateVal or nil,
                     grounded = grounded,
-                    jump = jumpInitiated or jumpPressed,
+                    jump = jump,
                     velocityY = vel.Y,
                     anims = getAnims(hu),
                 })
@@ -120,6 +165,7 @@ function _G.Recorder.StopRecording()
     if not R._recording then return nil end
     R._recording = false
     if R._recConn then pcall(function() R._recConn:Disconnect() end); R._recConn = nil end
+    clearJumpHooks()
 
     local frames = R._pendingFrames or {}
     if #frames == 0 then
@@ -292,6 +338,7 @@ function _G.Recorder.Play(id)
                     )
                 end
                 jumpFired[nextIdx] = true
+                print("[Recorder] JUMP replay: velY=", jumpVelY, "grounded=", grounded)
             elseif jumpVelY > 0 then
                 h.AssemblyLinearVelocity = Vector3.new(
                     h.AssemblyLinearVelocity.X,
