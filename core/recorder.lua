@@ -75,6 +75,7 @@ function _G.Recorder.StartRecording(name)
     local frames = {}
     local lastTime = os.clock()
     local wasGrounded = hum.FloorMaterial ~= Enum.Material.Air
+    local wasJumpKey = hum.Jump
 
     R._recConn = RunService.Heartbeat:Connect(function()
         if not R._recording then
@@ -87,9 +88,13 @@ function _G.Recorder.StartRecording(name)
             local c, h, hu = getChar()
             if h and hu then
                 local grounded = hu.FloorMaterial ~= Enum.Material.Air
-                local jumpInitiated = wasGrounded and not grounded
+                local jumpKey = hu.Jump
+                local jumpPressed = (not wasJumpKey) and jumpKey
+                local jumpInitiated = wasGrounded and (not grounded)
                 wasGrounded = grounded
+                wasJumpKey = jumpKey
                 local stateOk, stateVal = pcall(function() return hu:GetState().Value end)
+                local vel = h.AssemblyLinearVelocity
                 table.insert(frames, {
                     pos = { h.Position.X, h.Position.Y, h.Position.Z },
                     speed = hu.WalkSpeed,
@@ -97,7 +102,8 @@ function _G.Recorder.StartRecording(name)
                     hipHeight = hu.HipHeight,
                     state = stateOk and stateVal or nil,
                     grounded = grounded,
-                    jump = jumpInitiated,
+                    jump = jumpInitiated or jumpPressed,
+                    velocityY = vel.Y,
                     anims = getAnims(hu),
                 })
             end
@@ -272,16 +278,35 @@ function _G.Recorder.Play(id)
         if f.hipHeight then hu.HipHeight = f.hipHeight end
 
         local grounded = hu.FloorMaterial ~= Enum.Material.Air
-        if n.jump and not jumpFired[nextIdx] and grounded then
-            hu.Jump = true
-            jumpFired[nextIdx] = true
+
+        if (f.jump or n.jump) and not jumpFired[nextIdx] then
+            local jumpVelY = f.velocityY or n.velocityY or 0
+            if grounded then
+                hu.Jump = true
+                pcall(function() hu:ChangeState(Enum.HumanoidStateType.Jumping) end)
+                if jumpVelY > 0 then
+                    h.AssemblyLinearVelocity = Vector3.new(
+                        h.AssemblyLinearVelocity.X,
+                        jumpVelY,
+                        h.AssemblyLinearVelocity.Z
+                    )
+                end
+                jumpFired[nextIdx] = true
+            elseif jumpVelY > 0 then
+                h.AssemblyLinearVelocity = Vector3.new(
+                    h.AssemblyLinearVelocity.X,
+                    jumpVelY,
+                    h.AssemblyLinearVelocity.Z
+                )
+                jumpFired[nextIdx] = true
+            end
         end
 
         local drift = (h.Position - targetPos).Magnitude
 
         if frameCount == 1 or frameCount % 60 == 0 then
-            print(string.format("[Recorder] frame %d: drift=%.2f grounded=%s ws=%.1f",
-                frameCount, drift, tostring(grounded), hu.WalkSpeed))
+            print(string.format("[Recorder] frame %d: drift=%.2f grounded=%s ws=%.1f velY=%.1f",
+                frameCount, drift, tostring(grounded), hu.WalkSpeed, h.AssemblyLinearVelocity.Y))
         end
 
         if grounded then
