@@ -139,9 +139,7 @@ local function preloadAnims(frames)
             if not R._animCache[a.id] then
                 local obj = Instance.new("Animation")
                 obj.AnimationId = a.id
-                local ok, pr = pcall(function() return Enum.AnimationPriority[a.priority or "Action"] end)
-                if ok and pr then obj.Priority = pr end
-                R._animCache[a.id] = obj
+                R._animCache[a.id] = { anim = obj, priority = a.priority or "Action" }
             end
         end
     end
@@ -167,13 +165,17 @@ local function syncAnims(hum, frame)
     for id, a in pairs(wanted) do
         local track = R._activeTracks[id]
         if not track then
-            local anim = R._animCache[id]
-            if anim then
-                local ok, t = pcall(function() return animator:LoadAnimation(anim) end)
+            local entry = R._animCache[id]
+            if entry and entry.anim then
+                local ok, t = pcall(function() return animator:LoadAnimation(entry.anim) end)
                 if ok and t then
                     track = t
                     R._activeTracks[id] = track
                     pcall(function()
+                        local okP, pr = pcall(function() return Enum.AnimationPriority[entry.priority or "Action"] end)
+                        if okP and pr then
+                            track.Priority = pr
+                        end
                         track:Play(ANIM_FADE)
                         track.TimePosition = a.time or 0
                         track:AdjustSpeed(a.speed or 1)

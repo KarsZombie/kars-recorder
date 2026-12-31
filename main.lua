@@ -15,14 +15,14 @@ local TabRec = Tabs.Create(Sidebar, Content, "Recorder")
 local order = 0
 local function nextOrder() order = order + 1; return order end
 
--- Forward declarations (fix: callbacks usavam status/refreshList antes de declarar)
 local status
 local refreshList
+local recBtn
 
 C.Label(TabRec, "Nome da gravacao", nextOrder())
 local nameBox = C.TextBox(TabRec, "Rec_...", nextOrder(), 30)
 
-local recBtn = C.Button(TabRec, "Gravar", nextOrder(), function()
+recBtn = C.Button(TabRec, "Gravar", nextOrder(), function()
     if R.IsRecording() then
         local id = R.StopRecording()
         if id then
