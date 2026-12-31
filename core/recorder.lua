@@ -1,6 +1,7 @@
 -- core/recorder.lua
 -- Responsabilidade: gravação e playback de movimento (lógica pura, sem UI)
 -- Depende de: RunService, Players, RecConfig
+-- Abordagem: MoveTo + Jump + WalkSpeed como base; velocity só como correção
 
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
@@ -8,17 +9,14 @@ local LocalPlayer = Players.LocalPlayer
 
 local RECORD_RATE = 1/60
 local PLAYBACK_SPEED = 0.62
-local WALK_TIMEOUT = 15
-local HOLD_DURATION = 1.2
+local DRIFT_THRESHOLD = 2.5
+local DRIFT_EMERGENCY = 6.0
 
 _G.Recorder = {
     _recording = false,
     _playing = false,
-    _currentFrames = nil,
-    _playConn = nil,
     _recConn = nil,
-    _anchor = nil,
-    _weld = nil,
+    _playConn = nil,
 }
 
 local function getChar()
@@ -26,12 +24,6 @@ local function getChar()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     return char, hrp, hum
-end
-
-local function clearAnchor()
-    local R = _G.Recorder
-    if R._weld then pcall(function() R._weld:Destroy() end); R._weld = nil end
-    if R._anchor then pcall(function() R._anchor:Destroy() end); R._anchor = nil end
 end
 
 function _G.Recorder.IsRecording()
@@ -45,15 +37,13 @@ end
 function _G.Recorder.StartRecording(name)
     local R = _G.Recorder
     if R._recording or R._playing then return false end
-
     local char, hrp, hum = getChar()
     if not hrp or not hum then return false end
 
     R._recording = true
     local frames = {}
-    local maxWS = 16
-    local minWS = 16
     local lastTime = os.clock()
+    local wasGrounded = hum.FloorMaterial ~= Enum.Material.Air
 
     R._recConn = RunService.Heartbeat:Connect(function()
         if not R._recording then
@@ -65,13 +55,14 @@ function _G.Recorder.StartRecording(name)
             lastTime = now
             local c, h, hu = getChar()
             if h and hu then
-                local ws = hu.WalkSpeed
-                if ws > maxWS then maxWS = ws end
-                if ws < minWS and ws > 10 then minWS = ws end
+                local grounded = hu.FloorMaterial ~= Enum.Material.Air
+                local jumpInitiated = wasGrounded and not grounded
+                wasGrounded = grounded
                 table.insert(frames, {
-                    c = { h.CFrame:GetComponents() },
-                    s = hu:GetState().Value,
-                    w = ws,
+                    pos = { h.Position.X, h.Position.Y, h.Position.Z },
+                    speed = hu.WalkSpeed,
+                    grounded = grounded,
+                    jump = jumpInitiated,
                 })
             end
         end
@@ -79,16 +70,12 @@ function _G.Recorder.StartRecording(name)
 
     R._pendingName = name or ("Rec_" .. os.date("%H%M%S"))
     R._pendingFrames = frames
-    R._pendingMaxWS = function() return maxWS end
-    R._pendingMinWS = function() return minWS end
-
     return true
 end
 
 function _G.Recorder.StopRecording()
     local R = _G.Recorder
     if not R._recording then return nil end
-
     R._recording = false
     if R._recConn then pcall(function() R._recConn:Disconnect() end); R._recConn = nil end
 
@@ -98,31 +85,9 @@ function _G.Recorder.StopRecording()
         return nil
     end
 
-    local maxWS = R._pendingMaxWS and R._pendingMaxWS() or 16
-    local minWS = R._pendingMinWS and R._pendingMinWS() or 16
-    local fixedSpeed = maxWS
-    if maxWS - minWS > 30 then
-        local freq = {}
-        for _, f in ipairs(frames) do
-            local ws = math.floor(f.w / 5) * 5
-            freq[ws] = (freq[ws] or 0) + 1
-        end
-        local mode = minWS
-        local maxFreq = 0
-        for ws, count in pairs(freq) do
-            if count > maxFreq then maxFreq = count; mode = ws end
-        end
-        fixedSpeed = mode + 5
-    end
-    for i = 1, #frames do frames[i].w = fixedSpeed end
-
     local id = R._pendingName
     local cfg = _G.RecConfig.Load()
-    cfg.recordings[id] = {
-        frames = frames,
-        fixedSpeed = fixedSpeed,
-        duration = #frames * RECORD_RATE,
-    }
+    cfg.recordings[id] = { frames = frames, duration = #frames * RECORD_RATE }
     _G.RecConfig.Save(cfg)
 
     R._pendingFrames = nil
@@ -133,42 +98,29 @@ end
 function _G.Recorder.Play(id)
     local R = _G.Recorder
     if R._playing or R._recording then return false end
-
     local cfg = _G.RecConfig.Load()
     local data = cfg.recordings[id]
     if not data or not data.frames or #data.frames == 0 then return false end
-
     local char, hrp, hum = getChar()
     if not hrp or not hum then return false end
 
     R._playing = true
-    R._currentFrames = data.frames
-
-    local anchor = Instance.new("Part")
-    anchor.Size = Vector3.new(1, 1, 1)
-    anchor.Transparency = 1
-    anchor.CanCollide = false
-    anchor.Anchored = true
-    anchor.CFrame = hrp.CFrame
-    anchor.Parent = workspace
-    R._anchor = anchor
-
-    local weld = Instance.new("WeldConstraint")
-    weld.Part0 = hrp
-    weld.Part1 = anchor
-    weld.Parent = hrp
-    R._weld = weld
-
-    hrp.Anchored = false
-
     local frames = data.frames
     local startT = os.clock()
     local duration = (#frames - 1) * RECORD_RATE
-    local lastPos = anchor.Position
+    local jumpFired = {}
+
+    hum.AutoRotate = true
 
     R._playConn = RunService.Heartbeat:Connect(function(dt)
         if not R._playing then
             if R._playConn then R._playConn:Disconnect(); R._playConn = nil end
+            return
+        end
+
+        local c, h, hu = getChar()
+        if not h or not hu then
+            _G.Recorder.StopPlayback()
             return
         end
 
@@ -179,33 +131,40 @@ function _G.Recorder.Play(id)
         end
 
         local realIdx = (elapsed / RECORD_RATE) + 1
-        local idx = math.clamp(math.floor(realIdx), 1, #frames - 1)
-        local nextIdx = idx + 1
+        local idx = math.clamp(math.floor(realIdx), 1, #frames)
+        local nextIdx = math.min(idx + 1, #frames)
         local alpha = realIdx - idx
 
         local f = frames[idx]
         local n = frames[nextIdx] or f
-        if f and n and R._anchor then
-            local cf1 = CFrame.new(unpack(f.c or f))
-            local cf2 = CFrame.new(unpack(n.c or n))
-            R._anchor.CFrame = cf1:Lerp(cf2, alpha)
 
-            local currentPos = R._anchor.Position
-            local vel = (currentPos - lastPos) / dt
-            local _, h2, hu2 = getChar()
-            if h2 then
-                h2.AssemblyLinearVelocity = vel
+        local p1 = Vector3.new(f.pos[1], f.pos[2], f.pos[3])
+        local p2 = Vector3.new(n.pos[1], n.pos[2], n.pos[3])
+        local targetPos = p1:Lerp(p2, alpha)
+
+        hu.WalkSpeed = f.speed or 16
+
+        local grounded = hu.FloorMaterial ~= Enum.Material.Air
+        if n.jump and not jumpFired[nextIdx] and grounded then
+            hu.Jump = true
+            jumpFired[nextIdx] = true
+        end
+
+        local drift = (h.Position - targetPos).Magnitude
+
+        if drift > DRIFT_EMERGENCY then
+            h.CFrame = CFrame.new(targetPos) * (h.CFrame - h.CFrame.Position)
+            h.AssemblyLinearVelocity = Vector3.zero
+        elseif grounded then
+            hu:MoveTo(targetPos)
+            if drift > DRIFT_THRESHOLD then
+                local dir = (targetPos - h.Position).Unit
+                local needed = dir * (drift / dt) * 0.5
+                h.AssemblyLinearVelocity = Vector3.new(needed.X, h.AssemblyLinearVelocity.Y, needed.Z)
             end
-
-            if f.s and hu2 then
-                pcall(function()
-                    if hu2:GetState().Value ~= f.s then
-                        hu2:ChangeState(f.s)
-                    end
-                end)
-            end
-
-            lastPos = currentPos
+        else
+            local vel = (targetPos - h.Position) / dt
+            h.AssemblyLinearVelocity = Vector3.new(vel.X, h.AssemblyLinearVelocity.Y, vel.Z)
         end
     end)
 
@@ -217,15 +176,19 @@ function _G.Recorder.StopPlayback()
     if not R._playing then return end
     R._playing = false
     if R._playConn then pcall(function() R._playConn:Disconnect() end); R._playConn = nil end
-    clearAnchor()
-    local _, hrp = getChar()
+    local _, hrp, hum = getChar()
     if hrp then
         pcall(function()
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
         end)
     end
-    R._currentFrames = nil
+    if hum then
+        pcall(function()
+            if hrp then hum:MoveTo(hrp.Position) end
+            hum.AutoRotate = true
+        end)
+    end
 end
 
 function _G.Recorder.Delete(id)
@@ -242,7 +205,7 @@ function _G.Recorder.List()
     local cfg = _G.RecConfig.Load()
     local list = {}
     for id, data in pairs(cfg.recordings) do
-        list[#list + 1] = { id = id, duration = data.duration, fixedSpeed = data.fixedSpeed }
+        list[#list + 1] = { id = id, duration = data.duration }
     end
     table.sort(list, function(a, b) return a.id:lower() < b.id:lower() end)
     return list
