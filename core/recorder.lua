@@ -1,7 +1,7 @@
 -- core/recorder.lua
 -- Responsabilidade: gravação e playback de movimento (lógica pura, sem UI)
 -- Depende de: RunService, Players, RecConfig
--- Abordagem: MoveTo + Jump + WalkSpeed como base; velocity só como correção
+-- Abordagem: MoveTo + Jump + WalkSpeed como base; animações/estado/velocity replicados
 
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
@@ -11,12 +11,17 @@ local RECORD_RATE = 1/60
 local PLAYBACK_SPEED = 0.62
 local DRIFT_THRESHOLD = 2.5
 local DRIFT_EMERGENCY = 6.0
+local ANIM_FADE = 0.1
+local ANIM_TIME_DRIFT = 0.1
+local STATE_DRIFT = 0.05
 
 _G.Recorder = {
     _recording = false,
     _playing = false,
     _recConn = nil,
     _playConn = nil,
+    _animCache = {},
+    _activeTracks = {},
 }
 
 local function getChar()
@@ -24,6 +29,32 @@ local function getChar()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     return char, hrp, hum
+end
+
+local function getAnims(hum)
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then return {} end
+    local anims = {}
+    local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+    if not ok or not tracks then return anims end
+    for _, track in ipairs(tracks) do
+        local ok2, id = pcall(function() return track.Animation and track.Animation.AnimationId end)
+        if ok2 and id and id ~= "" then
+            local ok3, tp = pcall(function() return track.TimePosition end)
+            local ok4, sp = pcall(function() return track.Speed end)
+            local ok5, w = pcall(function() return track.WeightCurrent end)
+            local ok6, pr = pcall(function() return track.Priority end)
+            anims[#anims + 1] = {
+                id = id,
+                name = track.Name or "",
+                time = ok3 and tp or 0,
+                speed = ok4 and sp or 1,
+                weight = ok5 and w or 1,
+                priority = ok6 and tostring(pr):gsub("Enum.AnimationPriority.", "") or "Action",
+            }
+        end
+    end
+    return anims
 end
 
 function _G.Recorder.IsRecording()
@@ -58,11 +89,18 @@ function _G.Recorder.StartRecording(name)
                 local grounded = hu.FloorMaterial ~= Enum.Material.Air
                 local jumpInitiated = wasGrounded and not grounded
                 wasGrounded = grounded
+                local stateOk, stateVal = pcall(function() return hu:GetState().Value end)
+                local vel = h.AssemblyLinearVelocity
                 table.insert(frames, {
                     pos = { h.Position.X, h.Position.Y, h.Position.Z },
                     speed = hu.WalkSpeed,
+                    jumpPower = hu.JumpPower,
+                    hipHeight = hu.HipHeight,
+                    state = stateOk and stateVal or nil,
                     grounded = grounded,
                     jump = jumpInitiated,
+                    velocity = { vel.X, vel.Y, vel.Z },
+                    anims = getAnims(hu),
                 })
             end
         end
@@ -95,6 +133,77 @@ function _G.Recorder.StopRecording()
     return id
 end
 
+local function preloadAnims(frames)
+    local R = _G.Recorder
+    for _, frame in ipairs(frames) do
+        for _, a in ipairs(frame.anims or {}) do
+            if not R._animCache[a.id] then
+                local obj = Instance.new("Animation")
+                obj.AnimationId = a.id
+                local ok, pr = pcall(function() return Enum.AnimationPriority[a.priority or "Action"] end)
+                if ok and pr then obj.Priority = pr end
+                R._animCache[a.id] = obj
+            end
+        end
+    end
+end
+
+local function syncAnims(hum, frame)
+    local R = _G.Recorder
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then return end
+
+    local wanted = {}
+    for _, a in ipairs(frame.anims or {}) do
+        wanted[a.id] = a
+    end
+
+    for id, track in pairs(R._activeTracks) do
+        if not wanted[id] then
+            pcall(function() track:Stop(ANIM_FADE) end)
+            R._activeTracks[id] = nil
+        end
+    end
+
+    for id, a in pairs(wanted) do
+        local track = R._activeTracks[id]
+        if not track then
+            local anim = R._animCache[id]
+            if anim then
+                local ok, t = pcall(function() return animator:LoadAnimation(anim) end)
+                if ok and t then
+                    track = t
+                    R._activeTracks[id] = track
+                    pcall(function()
+                        track:Play(ANIM_FADE)
+                        track.TimePosition = a.time or 0
+                        track:AdjustSpeed(a.speed or 1)
+                    end)
+                end
+            end
+        else
+            pcall(function()
+                local currentTime = track.TimePosition
+                local expectedTime = a.time or 0
+                if math.abs(currentTime - expectedTime) > ANIM_TIME_DRIFT then
+                    track.TimePosition = expectedTime
+                end
+                if a.speed and a.speed > 0 then
+                    track:AdjustSpeed(a.speed)
+                end
+            end)
+        end
+    end
+end
+
+local function stopAllAnims()
+    local R = _G.Recorder
+    for id, track in pairs(R._activeTracks) do
+        pcall(function() track:Stop(0.1) end)
+    end
+    R._activeTracks = {}
+end
+
 function _G.Recorder.Play(id)
     local R = _G.Recorder
     if R._playing or R._recording then return false end
@@ -111,6 +220,7 @@ function _G.Recorder.Play(id)
     local jumpFired = {}
 
     hum.AutoRotate = true
+    preloadAnims(frames)
 
     R._playConn = RunService.Heartbeat:Connect(function(dt)
         if not R._playing then
@@ -142,7 +252,13 @@ function _G.Recorder.Play(id)
         local p2 = Vector3.new(n.pos[1], n.pos[2], n.pos[3])
         local targetPos = p1:Lerp(p2, alpha)
 
-        hu.WalkSpeed = f.speed or 16
+        if f.speed then hu.WalkSpeed = f.speed end
+        if f.jumpPower then hu.JumpPower = f.jumpPower end
+        if f.hipHeight then hu.HipHeight = f.hipHeight end
+
+        if f.state and hu:GetState().Value ~= f.state then
+            pcall(function() hu:ChangeState(f.state) end)
+        end
 
         local grounded = hu.FloorMaterial ~= Enum.Material.Air
         if n.jump and not jumpFired[nextIdx] and grounded then
@@ -166,6 +282,8 @@ function _G.Recorder.Play(id)
             local vel = (targetPos - h.Position) / dt
             h.AssemblyLinearVelocity = Vector3.new(vel.X, h.AssemblyLinearVelocity.Y, vel.Z)
         end
+
+        syncAnims(hu, f)
     end)
 
     return true
@@ -176,6 +294,7 @@ function _G.Recorder.StopPlayback()
     if not R._playing then return end
     R._playing = false
     if R._playConn then pcall(function() R._playConn:Disconnect() end); R._playConn = nil end
+    stopAllAnims()
     local _, hrp, hum = getChar()
     if hrp then
         pcall(function()
