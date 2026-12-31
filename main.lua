@@ -15,7 +15,11 @@ local TabRec = Tabs.Create(Sidebar, Content, "Recorder")
 local order = 0
 local function nextOrder() order = order + 1; return order end
 
-C.Label(TabRec, "Nome da gravação", nextOrder())
+-- Forward declarations (fix: callbacks usavam status/refreshList antes de declarar)
+local status
+local refreshList
+
+C.Label(TabRec, "Nome da gravacao", nextOrder())
 local nameBox = C.TextBox(TabRec, "Rec_...", nextOrder(), 30)
 
 local recBtn = C.Button(TabRec, "Gravar", nextOrder(), function()
@@ -33,16 +37,16 @@ local recBtn = C.Button(TabRec, "Gravar", nextOrder(), function()
         if not name or name == "" then name = "Rec_" .. os.date("%H%M%S") end
         if R.StartRecording(name) then
             status("Gravando... clique em Gravar para parar.", false)
-            recBtn.Text = "Parar Gravação"
+            recBtn.Text = "Parar Gravacao"
         else
-            status("Não foi possível iniciar (já gravando ou reproduzindo).", true)
+            status("Nao foi possivel iniciar (ja gravando ou reproduzindo).", true)
         end
     end
 end)
 
-local status = C.Status(TabRec, nextOrder())
+status = C.Status(TabRec, nextOrder())
 
-C.Label(TabRec, "Gravações salvas", nextOrder())
+C.Label(TabRec, "Gravacoes salvas", nextOrder())
 
 local listFrame = Instance.new("Frame")
 listFrame.Size = UDim2.new(1, 0, 0, 160)
@@ -52,18 +56,6 @@ listFrame.LayoutOrder = nextOrder()
 listFrame.Parent = TabRec
 _G.RecCorner(listFrame, 6)
 _G.RecStroke(listFrame, Theme.Stroke, 1)
-
-local listLayout = Instance.new("UIListLayout")
-listLayout.Padding = UDim.new(0, 4)
-listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Parent = listFrame
-
-local listPad = Instance.new("UIPadding")
-listPad.PaddingTop = UDim.new(0, 6)
-listPad.PaddingLeft = UDim.new(0, 6)
-listPad.PaddingRight = UDim.new(0, 6)
-listPad.PaddingBottom = UDim.new(0, 6)
-listPad.Parent = listFrame
 
 local listScroll = Instance.new("ScrollingFrame")
 listScroll.Size = UDim2.new(1, 0, 1, 0)
@@ -80,7 +72,7 @@ scrollLayout.Padding = UDim.new(0, 4)
 scrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
 scrollLayout.Parent = listScroll
 
-local function refreshList()
+refreshList = function()
     for _, v in ipairs(listScroll:GetChildren()) do
         if v:IsA("Frame") or v:IsA("TextLabel") then v:Destroy() end
     end
@@ -90,7 +82,7 @@ local function refreshList()
         local empty = Instance.new("TextLabel")
         empty.Size = UDim2.new(1, 0, 0, 30)
         empty.BackgroundTransparency = 1
-        empty.Text = "Nenhuma gravação salva."
+        empty.Text = "Nenhuma gravacao salva."
         empty.Font = Theme.Font
         empty.TextSize = 10
         empty.TextColor3 = Theme.SubText
@@ -122,9 +114,9 @@ local function refreshList()
         playBtn.Size = UDim2.new(0, 30, 0, 22)
         playBtn.Position = UDim2.new(1, -66, 0.5, -11)
         playBtn.BackgroundColor3 = Theme.AccentDark
-        playBtn.Text = "▶"
+        playBtn.Text = ">"
         playBtn.Font = Theme.FontBold
-        playBtn.TextSize = 11
+        playBtn.TextSize = 12
         playBtn.TextColor3 = Theme.Text
         playBtn.BorderSizePixel = 0
         playBtn.Parent = row
@@ -137,7 +129,7 @@ local function refreshList()
                 if R.Play(item.id) then
                     status("Reproduzindo: " .. item.id, false)
                 else
-                    status("Não foi possível reproduzir.", true)
+                    status("Nao foi possivel reproduzir.", true)
                 end
             end
         end)

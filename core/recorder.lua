@@ -13,7 +13,6 @@ local DRIFT_THRESHOLD = 2.5
 local DRIFT_EMERGENCY = 6.0
 local ANIM_FADE = 0.1
 local ANIM_TIME_DRIFT = 0.1
-local STATE_DRIFT = 0.05
 
 _G.Recorder = {
     _recording = false,
@@ -206,18 +205,34 @@ end
 
 function _G.Recorder.Play(id)
     local R = _G.Recorder
-    if R._playing or R._recording then return false end
+    if R._playing or R._recording then
+        print("[Recorder] Play: bloqueado, playing=", R._playing, "recording=", R._recording)
+        return false
+    end
     local cfg = _G.RecConfig.Load()
     local data = cfg.recordings[id]
-    if not data or not data.frames or #data.frames == 0 then return false end
+    if not data or not data.frames or #data.frames == 0 then
+        print("[Recorder] Play: dados nao encontrados para id=", id)
+        return false
+    end
     local char, hrp, hum = getChar()
-    if not hrp or not hum then return false end
+    if not hrp or not hum then
+        print("[Recorder] Play: sem personagem, hrp=", hrp, "hum=", hum)
+        return false
+    end
+
+    print("[Recorder] Play INICIANDO id=", id, "frames=", #data.frames, "duration=", data.duration)
+    print("[Recorder] Estado: WalkSpeed=", hum.WalkSpeed, "AutoRotate=", hum.AutoRotate,
+        "PlatformStand=", hum.PlatformStand, "Sit=", hum.Sit,
+        "Health=", hum.Health, "State=", hum:GetState().Value,
+        "Floor=", hum.FloorMaterial)
 
     R._playing = true
     local frames = data.frames
     local startT = os.clock()
     local duration = (#frames - 1) * RECORD_RATE
     local jumpFired = {}
+    local frameCount = 0
 
     hum.AutoRotate = true
     preloadAnims(frames)
@@ -228,14 +243,18 @@ function _G.Recorder.Play(id)
             return
         end
 
+        frameCount = frameCount + 1
+
         local c, h, hu = getChar()
         if not h or not hu then
+            print("[Recorder] Playback abortado: personagem sumiu")
             _G.Recorder.StopPlayback()
             return
         end
 
         local elapsed = (os.clock() - startT) * PLAYBACK_SPEED
         if elapsed >= duration then
+            print("[Recorder] Playback terminou (duracao). frames processados:", frameCount)
             _G.Recorder.StopPlayback()
             return
         end
@@ -267,6 +286,13 @@ function _G.Recorder.Play(id)
         end
 
         local drift = (h.Position - targetPos).Magnitude
+
+        if frameCount == 1 or frameCount % 60 == 0 then
+            print(string.format("[Recorder] frame %d: pos=(%.1f,%.1f,%.1f) target=(%.1f,%.1f,%.1f) drift=%.2f grounded=%s ws=%.1f",
+                frameCount, h.Position.X, h.Position.Y, h.Position.Z,
+                targetPos.X, targetPos.Y, targetPos.Z,
+                drift, tostring(grounded), hu.WalkSpeed))
+        end
 
         if drift > DRIFT_EMERGENCY then
             h.CFrame = CFrame.new(targetPos) * (h.CFrame - h.CFrame.Position)
