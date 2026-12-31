@@ -2,6 +2,7 @@
 -- Responsabilidade: gravação e playback de movimento (lógica pura, sem UI)
 -- Depende de: RunService, Players, RecConfig
 -- Abordagem: cooperar com o jogo. MoveTo + Jump + WalkSpeed. Nunca teleporta, nunca acelera acima do WalkSpeed.
+-- smoothedTarget: suaviza a direção do MoveTo pra evitar rotação forte do humanoid
 
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
@@ -10,6 +11,7 @@ local LocalPlayer = Players.LocalPlayer
 local RECORD_RATE = 1/60
 local PLAYBACK_SPEED = 0.62
 local DRIFT_SOFT = 5.0
+local SMOOTH_FACTOR = 0.3
 local ANIM_FADE = 0.1
 local ANIM_TIME_DRIFT = 0.1
 
@@ -227,6 +229,7 @@ function _G.Recorder.Play(id)
     local duration = (#frames - 1) * RECORD_RATE
     local jumpFired = {}
     local frameCount = 0
+    local smoothedTarget = nil
 
     hum.AutoRotate = true
     preloadAnims(frames)
@@ -282,7 +285,9 @@ function _G.Recorder.Play(id)
         end
 
         if grounded then
-            hu:MoveTo(targetPos)
+            if not smoothedTarget then smoothedTarget = targetPos end
+            smoothedTarget = smoothedTarget:Lerp(targetPos, SMOOTH_FACTOR)
+            hu:MoveTo(smoothedTarget)
             if drift > DRIFT_SOFT then
                 local dir = (targetPos - h.Position).Unit
                 local needed = dir * (hu.WalkSpeed * 0.5)
